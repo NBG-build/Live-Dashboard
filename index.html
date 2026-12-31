@@ -2164,9 +2164,9 @@ function askConfirm(msg){
     const o=document.createElement('div');
     o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:99999;padding:16px';
     o.innerHTML='<div style="background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:20px;max-width:420px;width:100%;color:var(--txt)">'
-      +'<div style="margin-bottom:16px;line-height:1.5"></div>'
+      +'<div data-msg style="margin-bottom:16px;line-height:1.5"></div>'
       +'<div style="display:flex;gap:10px;justify-content:flex-end"><button class="btn" data-a="0">Cancel</button><button class="btn primary" data-a="1">Confirm</button></div></div>';
-    o.querySelector('div>div').textContent=msg;
+    o.querySelector('[data-msg]').textContent=msg;
     o.addEventListener('click',e=>{ const a=e.target.dataset&&e.target.dataset.a; if(a!=null||e.target===o){ o.remove(); res(a==='1'); } });
     document.body.appendChild(o);
   });
