@@ -390,6 +390,7 @@ body.previewing #gate{display:none!important}
       <div class="gitem" style="min-width:auto">
         <button class="btn primary" id="saveGoals">Save Goals</button>
         <div class="lock" id="lockNote" style="margin-top:8px;display:none">🔒 Locked</div>
+        <div class="mini" id="goalMonthNote" style="margin-top:8px"></div>
       </div>
     </div>
   </div>
@@ -494,6 +495,7 @@ body.previewing #gate{display:none!important}
         <label class="lb">Month</label>
         <select id="mMonth" style="min-width:130px"></select>
         <span class="mini" id="mMonthLabel"></span>
+        <label class="mini" style="margin-left:auto;display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="mHideInactive"/> Hide inactive brands <span id="mHiddenCount"></span></label>
       </div>
     </div>
     <!-- M1 TOTALS -->
@@ -617,9 +619,10 @@ async function getSessions(pid){
   if(_sessCache[pid]) return _sessCache[pid];
   _sessCache[pid]=(await api('/records?project='+encodeURIComponent(pid))).sessions||[]; return _sessCache[pid];
 }
+let GOAL_MONTH=null, GOAL_NEXT=false; // month the backend says goals are being set for (next month during the last 2 weekdays)
 async function getGoal(pid,month){
   if(!ONLINE()){ const g=(loadGoals()[pid]||{}); return g.gmv?{gmvGoal:g.gmv,hoursGoal:g.hours,locked:!!g.locked}:null; }
-  try{ return (await api('/goals?project='+encodeURIComponent(pid)+'&month='+month)).goal; }catch(e){ return null; }
+  try{ const r=await api('/goals?project='+encodeURIComponent(pid)+'&month='+month); GOAL_MONTH=r.month||null; GOAL_NEXT=!!r.nextWindow; return r.goal; }catch(e){ return null; }
 }
 /* ---- team names for the POC picker (falls back to free text if this can't load) ---- */
 let TEAM_NAMES=null; // null = not loaded yet, [] = loaded but empty/failed
@@ -1020,7 +1023,7 @@ const F={ money:v=>'$'+Math.round(v).toLocaleString('en-US'), money2:v=>'$'+(+v)
 function addDays(iso,n){ const d=new Date(iso+'T00:00:00Z'); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
 function daysDiff(a,b){ return Math.round((new Date(b)-new Date(a))/864e5); }
 function monthStart(iso){ return iso.slice(0,8)+'01'; }
-function realToday(){ return new Date().toISOString().slice(0,10); }
+function realToday(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); } // local date (not UTC)
 
 /* ================= parse xlsx ================= */
 function parseProductRow(row,columns){
@@ -1351,12 +1354,12 @@ async function render(){
     await renderGoals([], realToday());
     return;
   }
-  const R=resolveRange(sessions); CUR_MONTH=R.today.slice(0,7);
+  const R=resolveRange(sessions); CUR_MONTH=realToday().slice(0,7); // goals always follow the real current month, not the latest data date
   Chart.defaults.color='#8b9682'; Chart.defaults.font.family="'Space Grotesk',sans-serif";
   document.getElementById('rangeLabel').textContent=`This ${R.start} → ${R.end} (${R.len}d) · Prior ${R.pStart} → ${R.pEnd}`;
   const A=agg(inRange(sessions,R.start,R.end)), P=agg(inRange(sessions,R.pStart,R.pEnd));
   renderFunnel(A,P); await renderOverview(sessions,R,A);
-  renderProducts(sessions,R); renderSourceFollow(sessions,R); renderDaily(sessions,R); renderGoals(sessions,R.today);
+  renderProducts(sessions,R); renderSourceFollow(sessions,R); renderDaily(sessions,R); renderGoals(sessions,realToday());
   await renderPL(pid,sessions,R,A);
   const shortDays=[...new Set(sessions.filter(s=>s.dur<3600).map(s=>s.date))];
   document.getElementById('foot').innerHTML=
@@ -1654,6 +1657,11 @@ async function renderGoals(sessions,today){
   const canEdit = !ONLINE() || canUpload(pid) || (SESSION&&SESSION.role==='admin');
   const lock = savedLock || !canEdit;
   gi.disabled=lock; hi.disabled=lock; sv.style.display=lock?'none':'inline-block'; ln.style.display=lock?'block':'none';
+  const gm=GOAL_MONTH||today.slice(0,7), note=document.getElementById('goalMonthNote');
+  if(note) note.textContent = GOAL_NEXT ? ('Setting goals for '+gm+' (next month) — open during the last 2 weekdays of the month') : (goal&&goal.adjustable ? 'Mid-month adjustment day — you can change this month\'s goal once today' : 'Goals for '+gm);
+  if(GOAL_NEXT){ document.getElementById('gmvBar').style.width='0%'; document.getElementById('hrBar').style.width='0%';
+    document.getElementById('gmvProg').textContent=gGmv?('Goal for '+gm+' saved'):'No goal for '+gm+' yet';
+    document.getElementById('hrProg').textContent=gHours?('Goal for '+gm+' saved'):'No goal for '+gm+' yet'; return; }
   const mStart=monthStart(today), mtd=agg(inRange(sessions,mStart,today));
   if(gGmv){ const pct=Math.min(mtd.gmv/gGmv*100,100); document.getElementById('gmvBar').style.width=pct+'%';
     document.getElementById('gmvProg').innerHTML=`MTD $${Math.round(mtd.gmv).toLocaleString()} / $${(+gGmv).toLocaleString()} · <b>${(mtd.gmv/gGmv*100).toFixed(0)}%</b>`; }
@@ -1681,12 +1689,12 @@ async function reportFingerprint(ss,date){
   return Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,'0')).join('');
 }
 
-function applyAIDraft(draft,confirmReplace=true){
+async function applyAIDraft(draft,confirmReplace=true){
   if(!REPORT_CTX||!draft)return;
   if(draft.fingerprint!==REPORT_CTX.fingerprint){
     document.getElementById('repAIStatus').textContent='Data changed. Refresh the dashboard, reopen this report, then generate a fresh draft.';return;
   }
-  if(confirmReplace&&Object.values(collectReport().insights).some(Boolean)&&!confirm('Replace the text in this editor with the AI draft? Your saved report stays unchanged until you save.'))return;
+  if(confirmReplace&&Object.values(collectReport().insights).some(Boolean)&&!(await askConfirm('Replace the text in this editor with the AI draft? Your saved report stays unchanged until you save.')))return;
   document.querySelectorAll('#reportBody .rins').forEach(el=>{el.value=draft.insights?.[el.dataset.sec]||'';});
   document.getElementById('repAIStatus').textContent='AI draft · pending your review. '+(draft.warnings||[]).join(' ');
 }
@@ -2014,15 +2022,23 @@ async function getManagement(){
       sessions:p.sessions.map(s=>({date:s.date,gmv:s['Attributed GMV'],imp:s['LIVE impression'],views:s['Views'],prodClk:s['Product Clicks'],orders:s.orders,dur:s.dur,adSpend:s.adSpend})) })); }
   return (await api('/management')).projects||[];
 }
+/* "Hide inactive brands": a brand counts as active in the selected month if it went live that month
+   or has a goal set for it. Paused / ended brands drop out of M1 totals, M2 and M3 with one click. */
+let MGMT_HIDE_INACTIVE=(()=>{ try{ return localStorage.getItem('mgmt_hide_inactive')!=='0'; }catch(e){ return true; } })();
 async function renderMgmt(){
-  const projects=await getManagement();
-  const all=projects.flatMap(p=>p.sessions.map(s=>s.date)).sort();
+  const allProjects=await getManagement();
+  const hideCb=document.getElementById('mHideInactive'); if(hideCb) hideCb.checked=MGMT_HIDE_INACTIVE;
+  const isActive=(p,m)=> p.sessions.some(s=>(s.date||'').slice(0,7)===m) || !!(((p.goals||{})[m]||{}).gmv);
+  const all=allProjects.flatMap(p=>p.sessions.map(s=>s.date)).sort();
   const gToday = all.length? all[all.length-1] : realToday();          // global latest (for M3)
-  const months=[...new Set(all.map(d=>d.slice(0,7)))].sort();
+  const months=[...new Set(all.map(d=>d.slice(0,7)).concat([realToday().slice(0,7)]))].sort();
   if(!MGMT_MONTH || !months.includes(MGMT_MONTH)) MGMT_MONTH = months.length? months[months.length-1] : realToday().slice(0,7);
   const msel=document.getElementById('mMonth');
   msel.innerHTML=(months.length?months:[MGMT_MONTH]).map(m=>`<option value="${m}">${m}</option>`).join(''); msel.value=MGMT_MONTH;
   const month=MGMT_MONTH, mStart=month+'-01';
+  const projects=MGMT_HIDE_INACTIVE? allProjects.filter(p=>isActive(p,month)) : allProjects;
+  const nHidden=allProjects.length-projects.length;
+  const hc=document.getElementById('mHiddenCount'); if(hc) hc.textContent=MGMT_HIDE_INACTIVE&&nHidden? '('+nHidden+' hidden)' : '';
   const monthDates=all.filter(d=>d.slice(0,7)===month).sort();
   const today = monthDates.length? monthDates[monthDates.length-1] : mStart;   // last data day in the selected month
   document.getElementById('mMonthLabel').textContent='MTD window '+mStart+' → '+today;
@@ -2141,6 +2157,20 @@ function switchView(v){ const mgmt=v==='mgmt'; document.body.classList.toggle('m
 
 /* ================= toast ================= */
 let tT; function toast(h){ const t=document.getElementById('toast'); t.innerHTML=h; t.classList.add('show'); clearTimeout(tT); tT=setTimeout(()=>t.classList.remove('show'),5000); }
+/* In-page confirm dialog. The browser's built-in confirm() is blocked inside Lark's in-app browser
+   (it silently returns false), which made "Save Goals" do nothing when the dashboard is opened from Lark. */
+function askConfirm(msg){
+  return new Promise(res=>{
+    const o=document.createElement('div');
+    o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:99999;padding:16px';
+    o.innerHTML='<div style="background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:20px;max-width:420px;width:100%;color:var(--txt)">'
+      +'<div style="margin-bottom:16px;line-height:1.5"></div>'
+      +'<div style="display:flex;gap:10px;justify-content:flex-end"><button class="btn" data-a="0">Cancel</button><button class="btn primary" data-a="1">Confirm</button></div></div>';
+    o.querySelector('div>div').textContent=msg;
+    o.addEventListener('click',e=>{ const a=e.target.dataset&&e.target.dataset.a; if(a!=null||e.target===o){ o.remove(); res(a==='1'); } });
+    document.body.appendChild(o);
+  });
+}
 
 /* ================= events ================= */
 const drop=document.getElementById('drop'),file=document.getElementById('file');
@@ -2162,6 +2192,7 @@ document.getElementById('rangeSeg').querySelectorAll('button').forEach(b=>b.oncl
 document.getElementById('applyCustom').onclick=()=>{ const s=FP&&FP.selectedDates; if(s&&s.length===2){ RANGE.start=isoLocal(s[0]); RANGE.end=isoLocal(s[1]); render(); } };
 document.getElementById('viewSeg').querySelectorAll('button').forEach(b=>b.onclick=()=>switchView(b.dataset.v));
 document.getElementById('mMonth').onchange=e=>{ MGMT_MONTH=e.target.value; renderMgmt(); };
+document.getElementById('mHideInactive').onchange=e=>{ MGMT_HIDE_INACTIVE=e.target.checked; try{ localStorage.setItem('mgmt_hide_inactive',MGMT_HIDE_INACTIVE?'1':'0'); }catch(err){} renderMgmt(); };
 document.getElementById('mRangeSeg').querySelectorAll('button').forEach(b=>b.onclick=()=>{
   document.getElementById('mRangeSeg').querySelectorAll('button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
   MRANGE.mode=b.dataset.r; document.getElementById('mCustom').style.display=b.dataset.r==='custom'?'inline-flex':'none';
@@ -2169,8 +2200,8 @@ document.getElementById('mRangeSeg').querySelectorAll('button').forEach(b=>b.onc
 document.getElementById('saveGoals').onclick=async ()=>{ const pid=document.getElementById('proj').value;
   const gmv=num(document.getElementById('goalGmv').value)||null, hours=num(document.getElementById('goalHours').value)||null;
   if(!gmv||!hours){ toast('Enter both Monthly GMV Goal and Monthly Live Hours Goal before saving.'); return; }
-  if(!confirm('Save goals? Once saved they are locked on the frontend and can only be changed via the backend.'))return;
-  if(ONLINE()){ try{ await api('/goals',{method:'POST',body:JSON.stringify({projectId:pid,gmvGoal:gmv,hoursGoal:hours,month:CUR_MONTH})}); toast('Goals saved and locked for '+CUR_MONTH+'.'); render(); }catch(e){ toast('Save failed: '+e.message); } return; }
+  if(!(await askConfirm('Save goals? Once saved they are locked on the frontend and can only be changed via the backend.')))return;
+  if(ONLINE()){ try{ await api('/goals',{method:'POST',body:JSON.stringify({projectId:pid,gmvGoal:gmv,hoursGoal:hours,month:GOAL_MONTH||CUR_MONTH})}); toast('Goals saved and locked for '+(GOAL_MONTH||CUR_MONTH)+'.'); render(); }catch(e){ toast('Save failed: '+e.message); } return; }
   const g=loadGoals(); g[pid]={gmv,hours,locked:true}; saveGoals(g); toast('Goals saved and locked.'); render(); };
 document.getElementById('adminBtn').onclick=openAdmin;
 document.getElementById('projSettingsBtn').onclick=openProjSettings;
@@ -2236,7 +2267,7 @@ document.getElementById('addUserBtn').onclick=async ()=>{ const el=document.getE
 document.getElementById('exp').onclick=()=>{ const b=new Blob([JSON.stringify(loadDB())],{type:'application/json'}); const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='live_db_'+realToday()+'.json'; a.click(); };
 document.getElementById('imp').onclick=()=>document.getElementById('impf').click();
 document.getElementById('impf').onchange=async e=>{ const f=e.target.files[0]; if(!f)return; try{ const d=JSON.parse(await f.text()); const db=loadDB(); let n=0; Object.values(d.sessions).forEach(s=>{ if(!db.sessions[s.room]){db.sessions[s.room]=s;n++;} }); saveDB(db); toast('Imported '+n+' session(s)'); render(); }catch(err){ toast('Import failed: '+err.message); } e.target.value=''; };
-document.getElementById('clr').onclick=()=>{ if(confirm('Clear the local database? This also clears saved goals.')){ localStorage.removeItem(DB_KEY); localStorage.removeItem(GOAL_KEY); render(); toast('Cleared'); } };
+document.getElementById('clr').onclick=async ()=>{ if(await askConfirm('Clear the local database? This also clears saved goals.')){ localStorage.removeItem(DB_KEY); localStorage.removeItem(GOAL_KEY); render(); toast('Cleared'); } };
 
 /* ================= init ================= */
 boot();
@@ -2408,7 +2439,7 @@ function pnlBuildWorkbook(report){
 }
 function pnlDownload(){const p=PNL_STATE;if(!p?.report)return;XLSX.writeFile(pnlBuildWorkbook(p.report),'Client-PnL-'+p.pid.replace(/[^a-z0-9_-]/gi,'_')+'-'+p.report.start+'-'+p.report.end+'.xlsx');}
 document.getElementById('pnlButton').onclick=pnlOpen;
-document.getElementById('pnlClose').onclick=()=>{if(PNL_LOADING||PNL_STATE?.busy)return;if(PNL_STATE?.dirty&&!confirm('Discard unsaved P&L inputs?'))return;document.getElementById('pnlModal').style.display='none';PNL_STATE=null;};
+document.getElementById('pnlClose').onclick=async ()=>{if(PNL_LOADING||PNL_STATE?.busy)return;if(PNL_STATE?.dirty&&!(await askConfirm('Discard unsaved P&L inputs?')))return;document.getElementById('pnlModal').style.display='none';PNL_STATE=null;};
 document.getElementById('pnlSettings').onclick=()=>{document.getElementById('pnlModal').style.display='none';PNL_STATE=null;if(document.getElementById('projSettingsPanel').style.display!=='block')openProjSettings();};
 for(const id of ['pnlMode','pnlAnchor'])document.getElementById(id).onchange=pnlSelectPeriod;
 for(const id of ['pnlStart','pnlEnd'])document.getElementById(id).onchange=pnlRenderInputs;
